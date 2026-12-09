@@ -17,7 +17,7 @@ inputs:
     required: false
     default: tls,web,mail,dns
   fail-on:
-    description: weak or insecure. The job fails at that verdict or worse, and always when a check could not be completed or graded nothing.
+    description: weak or insecure. The job fails at that verdict or worse, and always when a check could not be completed or graded nothing, twice.
     required: false
     default: insecure
   porch-version:

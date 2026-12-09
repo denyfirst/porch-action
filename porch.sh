@@ -124,8 +124,9 @@ printf '%s\n' "$secret" > "$work/secret"
 #
 # Porch's exit status is the worst verdict it found: 0 strong, 1 weak,
 # 2 insecure, 3 when the check could not be completed, 4 when it finished
-# and graded nothing. 3 and 4 always fail: a server that stops answering must
-# not be able to turn the gate off by doing so.
+# and graded nothing. 3 and 4 fail when they are the second answer too: a
+# server that stops answering must not be able to turn the gate off by doing
+# so.
 
 # What Porch printed is the scanned servers' words as much as Porch's, so the
 # log does not read workflow commands from it.
@@ -143,23 +144,41 @@ rank() {
     esac
 }
 
+verdict_for() {
+    case $1 in
+        0) echo strong ;; 1) echo weak ;; 2) echo insecure ;; 4) echo ungraded ;; *) echo unmeasured ;;
+    esac
+}
+
+scan() {
+    set +e
+    "$bin" -check "$1" -verification-secret-file "$work/secret" "$domain" \
+        > "$work/$1.out" 2> "$work/$1.err"
+    code=$?
+    set -e
+}
+
 worst=strong
 failed=0
 rows=()
 for c in "${checks[@]}"; do
-    set +e
-    "$bin" -check "$c" -verification-secret-file "$work/secret" "$domain" \
-        > "$work/$c.out" 2> "$work/$c.err"
-    code=$?
-    set -e
+    scan "$c"
 
-    case $code in
-        0) verdict=strong ;;
-        1) verdict=weak ;;
-        2) verdict=insecure ;;
-        4) verdict=ungraded ;;
-        *) verdict=unmeasured ;;
-    esac
+    # A check that could not be completed, or finished without grading
+    # anything, is asked once more after a pause, and the second answer
+    # stands. Networks drop an answer now and then, a registry that is slow
+    # or a name server that does not reply in time, and an alarm that rings
+    # for that is one people learn to ignore. Weak and insecure are never
+    # asked again: a finding is an answer, and asking until it goes away
+    # would be shopping for a better one.
+    again=""
+    if (( code > 2 )); then
+        echo "── $c: $(verdict_for "$code"), asked once more in ${PORCH_ASK_AGAIN_AFTER}s"
+        sleep "$PORCH_ASK_AGAIN_AFTER"
+        scan "$c"
+        again=", asked twice"
+    fi
+    verdict=$(verdict_for "$code")
 
     if (( code >= 2 )) || { (( code == 1 )) && [[ $fail_on == weak ]]; }; then
         failed=1
@@ -168,7 +187,7 @@ for c in "${checks[@]}"; do
     else
         mark=""
     fi
-    rows+=("| $c | $verdict$mark |")
+    rows+=("| $c | $verdict$again$mark |")
     (( $(rank "$verdict") > $(rank "$worst") )) && worst=$verdict
 
     echo "── $c: $verdict"
