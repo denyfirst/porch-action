@@ -81,9 +81,12 @@ else; to stop them, delete the record.
 | `porch-version` | the release this commit was tested with | A Porch release, such as `v0.44.0`. |
 | `details` | `false` | `true` prints Porch's full reports in the log. |
 
-The job also fails, whatever `fail-on` says, when a check could not be
-completed or finished without grading anything. A server that stops answering
-must not be able to turn the check off that way.
+A check that could not be completed, or finished without grading anything,
+is asked once more 30 seconds later, and the second answer stands: networks
+drop an answer now and then, and an alarm that rings for that is one people
+learn to ignore. If the second answer is the same, the job fails, whatever
+`fail-on` says: a server that stops answering must not be able to turn the
+check off that way. A weak or insecure verdict is never asked again.
 
 ## Output
 
@@ -132,11 +135,11 @@ It is not printed. A secret from `secrets` is masked in the log by GitHub.
 
 ## Mail on GitHub's runners
 
-The mail check speaks to your mail exchangers on port 25, and GitHub's hosted
-runners may not be able to reach port 25. The report then says the exchangers
-could not be reached from there, and the job can fail as `unmeasured` or
-`ungraded` for that reason alone. Run the mail check on a self-hosted runner
-that can reach port 25, or leave it out with `checks: tls,web,dns`.
+The mail check speaks to your mail exchangers on port 25, and in our own runs
+GitHub's hosted runners could not reach port 25. Porch does not grade what it
+could not measure, so the mail check came back `ungraded` every time, even
+where everything it could read was fine. Run the mail check on a self-hosted
+runner that can reach port 25, or leave it out with `checks: tls,web,dns`.
 
 ## Runners
 

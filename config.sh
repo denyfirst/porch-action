@@ -11,3 +11,8 @@ readonly PORCH_RELEASES=https://github.com/denyfirst/porch/releases/download
 readonly PORCH_SIGNER=releases@denyfirst.dev
 # shellcheck disable=SC2034
 readonly PORCH_PROTO='=https'
+# How long a check that could not be completed, or graded nothing, waits
+# before it is asked the second time. Not a matter of trust, but fixed here
+# with the rest rather than left to a workflow.
+# shellcheck disable=SC2034
+readonly PORCH_ASK_AGAIN_AFTER=30
