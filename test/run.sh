@@ -32,6 +32,7 @@ cat > "$t/action/config.sh" <<EOF
 readonly PORCH_RELEASES=file://$t/releases
 readonly PORCH_SIGNER=test@example.invalid
 readonly PORCH_PROTO='=file'
+readonly PORCH_ASK_AGAIN_AFTER=0
 EOF
 echo "test@example.invalid $(cut -d' ' -f1,2 "$t/key.pub")" > "$t/action/allowed_signers"
 
@@ -42,10 +43,14 @@ if [[ ${1:-} == -version ]]; then echo "porch-scan ${FAKE_SAYS:-v9.9.9}"; exit 0
 touch "$RAN_MARK"
 stat -c %a "$4" > "$RAN_MARK.mode"
 check=$2
+n=$(( $(cat "$RAN_MARK.$check.n" 2> /dev/null || echo 0) + 1 ))
+echo "$n" > "$RAN_MARK.$check.n"
 echo "DETAIL-LINE for $check"
 echo "::warning::from the scanned server"
 echo "ERR-LINE for $check" >&2
 code_var=FAKE_$check
+again_var=FAKE_${check}_AGAIN
+if (( n > 1 )) && [[ -n ${!again_var:-} ]]; then exit "${!again_var}"; fi
 exit "${!code_var:-0}"
 EOF
 sign() { # dir key
@@ -58,7 +63,7 @@ secret=$(head -c 32 /dev/urandom | base64)
 
 # run [VAR=value ...]: runs the action with defaults, then the overrides.
 run() {
-    rm -f "$t/ran" "$t/ran.mode" "$t/summary" "$t/output" "$t/log"
+    rm -f "$t/ran" "$t"/ran.* "$t/summary" "$t/output" "$t/log"
     env -i PATH="$PATH" HOME="$HOME" \
         GITHUB_ACTION_PATH="$t/action" RUNNER_OS=Linux RUNNER_ARCH=X64 RUNNER_TEMP="$t" \
         GITHUB_STEP_SUMMARY="$t/summary" GITHUB_OUTPUT="$t/output" RAN_MARK="$t/ran" \
@@ -94,6 +99,35 @@ has "$t/output" "verdict=ungraded" "graded nothing"
 
 run FAKE_tls=1 FAKE_web=4 FAKE_mail=2; code_is $? 1 "the worst of several"
 has "$t/output" "verdict=insecure" "the worst of several"
+
+# ── A second answer, for a check that could not give a first ────────────
+
+asked() { [[ $(cat "$t/ran.$1.n" 2> /dev/null) == "$2" ]] && ok || bad "$3: $1 asked $(cat "$t/ran.$1.n" 2> /dev/null) times, want $2"; }
+
+run FAKE_dns=4 FAKE_dns_AGAIN=0; code_is $? 0 "ungraded, then strong"
+asked dns 2 "ungraded, then strong"
+has "$t/output" "verdict=strong" "ungraded, then strong"
+has "$t/summary" "| dns | strong, asked twice |" "the summary says it was asked twice"
+has "$t/log" "── dns: ungraded, asked once more" "the log says why it was asked again"
+
+run FAKE_tls=3 FAKE_tls_AGAIN=0; code_is $? 0 "not completed, then strong"
+asked tls 2 "not completed, then strong"
+
+run FAKE_web=139 FAKE_web_AGAIN=0; code_is $? 0 "a crash, then strong"
+asked web 2 "a crash, then strong"
+
+run FAKE_dns=4; code_is $? 1 "ungraded twice fails"
+asked dns 2 "ungraded twice"
+has "$t/summary" "| dns | ungraded, asked twice ✗ |" "ungraded twice"
+
+run FAKE_mail=3 FAKE_mail_AGAIN=2; code_is $? 1 "not completed, then insecure"
+has "$t/output" "verdict=insecure" "the second answer stands"
+
+run FAKE_web=1 FAKE_web_AGAIN=0 PORCH_FAIL_ON=weak; code_is $? 1 "weak is never asked again"
+asked web 1 "weak"
+run FAKE_mail=2 FAKE_mail_AGAIN=0; code_is $? 1 "insecure is never asked again"
+asked mail 1 "insecure"
+run; asked tls 1 "strong is asked once"
 
 run PORCH_CHECKS=" dns , tls,dns"; code_is $? 0 "spaces and repeats in checks"
 [[ $(grep -c '^| ' "$t/summary") == 3 ]] && ok || bad "a repeated check ran twice"
