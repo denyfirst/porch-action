@@ -1,0 +1,200 @@
+#!/usr/bin/env bash
+#
+# Runs porch.sh against a release made here and signed with a key made here,
+# with a stand-in for porch-scan that exits as each case asks. Nothing is
+# downloaded and nothing is scanned.
+#
+# The action is copied and only its trust is replaced: config.sh points at a
+# directory instead of GitHub, and allowed_signers holds the test key. The
+# script itself runs unchanged, which is what the tests are about.
+#
+# Run: bash test/run.sh
+
+set -uo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+t=$(mktemp -d)
+trap 'rm -rf "$t"' EXIT
+
+passed=0
+failures=0
+ok() { passed=$((passed + 1)); }
+bad() { failures=$((failures + 1)); echo "FAIL: $1"; }
+
+# ── A release and a key of our own ───────────────────────────────────────
+
+ssh-keygen -q -t ed25519 -N '' -C test -f "$t/key"
+ssh-keygen -q -t ed25519 -N '' -C other -f "$t/other"
+
+mkdir -p "$t/action" "$t/releases/v9.9.9"
+cp "$root/porch.sh" "$root/action.yml" "$t/action/"
+cat > "$t/action/config.sh" <<EOF
+readonly PORCH_RELEASES=file://$t/releases
+readonly PORCH_SIGNER=test@example.invalid
+readonly PORCH_PROTO='=file'
+EOF
+echo "test@example.invalid $(cut -d' ' -f1,2 "$t/key.pub")" > "$t/action/allowed_signers"
+
+bin=porch-scan_v9.9.9_linux_amd64
+cat > "$t/releases/v9.9.9/$bin" <<'EOF'
+#!/usr/bin/env bash
+if [[ ${1:-} == -version ]]; then echo "porch-scan ${FAKE_SAYS:-v9.9.9}"; exit 0; fi
+touch "$RAN_MARK"
+stat -c %a "$4" > "$RAN_MARK.mode"
+check=$2
+echo "DETAIL-LINE for $check"
+echo "::warning::from the scanned server"
+echo "ERR-LINE for $check" >&2
+code_var=FAKE_$check
+exit "${!code_var:-0}"
+EOF
+sign() { # dir key
+    (cd "$1" && sha256sum "$bin" > SHA256SUMS && rm -f SHA256SUMS.sig &&
+        ssh-keygen -q -Y sign -f "$2" -n file SHA256SUMS && true)
+}
+sign "$t/releases/v9.9.9" "$t/key"
+
+secret=$(head -c 32 /dev/urandom | base64)
+
+# run [VAR=value ...]: runs the action with defaults, then the overrides.
+run() {
+    rm -f "$t/ran" "$t/ran.mode" "$t/summary" "$t/output" "$t/log"
+    env -i PATH="$PATH" HOME="$HOME" \
+        GITHUB_ACTION_PATH="$t/action" RUNNER_OS=Linux RUNNER_ARCH=X64 RUNNER_TEMP="$t" \
+        GITHUB_STEP_SUMMARY="$t/summary" GITHUB_OUTPUT="$t/output" RAN_MARK="$t/ran" \
+        PORCH_DOMAIN=example.com PORCH_SECRET="$secret" PORCH_CHECKS=tls,web,mail,dns \
+        PORCH_FAIL_ON=insecure PORCH_VERSION=v9.9.9 PORCH_DETAILS=false \
+        "$@" bash "$t/action/porch.sh" > "$t/log" 2>&1
+}
+code_is() { [[ $1 == "$2" ]] && ok || bad "$3: exit $1, want $2"; }
+has() { grep -qF -- "$2" "$1" && ok || bad "$3: $1 lacks \"$2\""; }
+lacks() { grep -qF -- "$2" "$1" && bad "$3: $1 holds \"$2\"" || ok; }
+
+# ── Verdicts and the threshold ───────────────────────────────────────────
+
+run; code_is $? 0 "all strong"
+has "$t/output" "verdict=strong" "all strong"
+has "$t/summary" "| tls | strong |" "all strong"
+
+run FAKE_web=1; code_is $? 0 "weak under fail-on insecure"
+has "$t/output" "verdict=weak" "weak"
+
+run FAKE_web=1 PORCH_FAIL_ON=weak; code_is $? 1 "weak under fail-on weak"
+has "$t/summary" "| web | weak ✗ |" "weak under fail-on weak"
+
+run FAKE_mail=2; code_is $? 1 "insecure"
+has "$t/output" "verdict=insecure" "insecure"
+has "$t/log" "::error title=Porch::mail is insecure for example.com" "insecure"
+
+run FAKE_dns=3; code_is $? 1 "a check not completed fails under fail-on insecure"
+has "$t/output" "verdict=unmeasured" "not completed"
+
+run FAKE_tls=4; code_is $? 1 "a check that graded nothing fails"
+has "$t/output" "verdict=ungraded" "graded nothing"
+
+run FAKE_tls=1 FAKE_web=4 FAKE_mail=2; code_is $? 1 "the worst of several"
+has "$t/output" "verdict=insecure" "the worst of several"
+
+run PORCH_CHECKS=" dns , tls,dns"; code_is $? 0 "spaces and repeats in checks"
+[[ $(grep -c '^| ' "$t/summary") == 3 ]] && ok || bad "a repeated check ran twice"
+
+# ── What the log and the summary hold ────────────────────────────────────
+
+run; lacks "$t/log" "DETAIL-LINE" "details off keeps the reports out of the log"
+lacks "$t/summary" "DETAIL-LINE" "details off keeps the reports out of the summary"
+has "$t/log" "ERR-LINE for tls" "standard error is shown"
+
+run PORCH_DETAILS=true; has "$t/log" "DETAIL-LINE for web" "details on prints the reports"
+has "$t/log" "::stop-commands::" "printed reports are fenced from workflow commands"
+[[ $(grep -c '^::warning::from the scanned server' "$t/log") == 4 ]] && ok ||
+    bad "the scanned server's line is not inside a fence"
+
+run
+for f in "$t/log" "$t/summary" "$t/output"; do
+    grep -qF -- "$secret" "$f" && bad "the secret is in $f" || ok
+done
+[[ -z $(find "$t" -maxdepth 1 -name 'porch.*' -print -quit) ]] && ok ||
+    bad "the working directory, with the secret in it, was left behind"
+
+# ── Nothing runs that was not verified ───────────────────────────────────
+
+cp "$t/releases/v9.9.9/SHA256SUMS.sig" "$t/good.sig"
+
+(cd "$t/releases/v9.9.9" && rm SHA256SUMS.sig && ssh-keygen -q -Y sign -f "$t/other" -n file SHA256SUMS)
+run; code_is $? 1 "a signature by another key"
+[[ ! -e $t/ran ]] && ok || bad "a release signed by another key was run"
+has "$t/log" "not signed by test@example.invalid" "another key"
+cp "$t/good.sig" "$t/releases/v9.9.9/SHA256SUMS.sig"
+
+(cd "$t/releases/v9.9.9" && rm SHA256SUMS.sig && ssh-keygen -q -Y sign -f "$t/key" -n git SHA256SUMS)
+run; code_is $? 1 "a signature for another namespace"
+[[ ! -e $t/ran ]] && ok || bad "a signature for another namespace was accepted"
+cp "$t/good.sig" "$t/releases/v9.9.9/SHA256SUMS.sig"
+
+cp "$t/releases/v9.9.9/$bin" "$t/bin.orig"
+echo "# changed" >> "$t/releases/v9.9.9/$bin"
+run; code_is $? 1 "a binary changed after signing"
+[[ ! -e $t/ran ]] && ok || bad "a changed binary was run"
+cp "$t/bin.orig" "$t/releases/v9.9.9/$bin"
+
+cp "$t/releases/v9.9.9/SHA256SUMS" "$t/sums.orig"
+(cd "$t/releases/v9.9.9" && echo "0000  other-file" > SHA256SUMS && rm SHA256SUMS.sig &&
+    ssh-keygen -q -Y sign -f "$t/key" -n file SHA256SUMS)
+run; code_is $? 1 "a list that does not name the binary"
+[[ ! -e $t/ran ]] && ok || bad "a binary the signed list does not name was run"
+cp "$t/sums.orig" "$t/releases/v9.9.9/SHA256SUMS"; cp "$t/good.sig" "$t/releases/v9.9.9/SHA256SUMS.sig"
+
+(cd "$t/releases/v9.9.9" && sha256sum "$bin" "$bin" > SHA256SUMS && rm SHA256SUMS.sig &&
+    ssh-keygen -q -Y sign -f "$t/key" -n file SHA256SUMS)
+run; code_is $? 1 "a list that names the binary twice"
+cp "$t/sums.orig" "$t/releases/v9.9.9/SHA256SUMS"; cp "$t/good.sig" "$t/releases/v9.9.9/SHA256SUMS.sig"
+
+rm "$t/releases/v9.9.9/SHA256SUMS.sig"
+run; code_is $? 1 "no signature"
+[[ ! -e $t/ran ]] && ok || bad "an unsigned release was run"
+cp "$t/good.sig" "$t/releases/v9.9.9/SHA256SUMS.sig"
+
+run; code_is $? 0 "the release restored"
+[[ $(cat "$t/ran.mode") == 600 ]] && ok || bad "the secret file is not readable by its owner alone"
+
+run FAKE_SAYS=v1.0.0; code_is $? 1 "a verified file that says it is another version"
+[[ ! -e $t/ran ]] && ok || bad "a file that said it was another version was run"
+
+# ── Inputs refused, without being repeated ───────────────────────────────
+
+for d in "example.com; touch /tmp/x" "https://example.com" "example.com:443" "example" \
+    "-flag.com" "exa mple.com" $'example.com\n::warning::x' ""; do
+    run PORCH_DOMAIN="$d"; code_is $? 1 "domain [$d]"
+    [[ ! -e $t/ran ]] && ok || bad "domain [$d] reached the scan"
+done
+run PORCH_DOMAIN="Example.COM"; code_is $? 0 "a domain in capitals is lowered"
+
+for c in "tls,names" "" "," "tls;dns" '$(id)'; do
+    run PORCH_CHECKS="$c"; code_is $? 1 "checks [$c]"
+done
+run PORCH_FAIL_ON=none; code_is $? 1 "fail-on none"
+run PORCH_FAIL_ON=strong; code_is $? 1 "fail-on strong"
+for v in latest "v1.2" "v1.2.3-rc1" "../v1.2.3" ""; do
+    run PORCH_VERSION="$v"; code_is $? 1 "version [$v]"
+done
+
+# A version outside the shape is refused even where a release of that name
+# exists and is signed: only vX.Y.Z is a release, and the shape is also what
+# keeps a version from being a path.
+mkdir -p "$t/releases/v9.9.9-rc1"
+cp "$t/releases/v9.9.9/$bin" "$t/releases/v9.9.9-rc1/porch-scan_v9.9.9-rc1_linux_amd64"
+(cd "$t/releases/v9.9.9-rc1" && sha256sum porch-scan_v9.9.9-rc1_linux_amd64 > SHA256SUMS &&
+    ssh-keygen -q -Y sign -f "$t/key" -n file SHA256SUMS)
+run PORCH_VERSION=v9.9.9-rc1 FAKE_SAYS=v9.9.9-rc1; code_is $? 1 "a signed release outside the version shape"
+[[ ! -e $t/ran ]] && ok || bad "a release outside the version shape was run"
+run PORCH_DETAILS=yes; code_is $? 1 "details yes"
+for s in "" "short" "not base64 at all, but long enough to pass a length test" $'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n::warning::x'; do
+    run PORCH_SECRET="$s"; code_is $? 1 "secret [${s:0:12}]"
+    lacks "$t/log" "::warning::x" "a refused secret wrote a command"
+done
+run RUNNER_OS=Windows; code_is $? 1 "a Windows runner"
+run RUNNER_ARCH=ARM; code_is $? 1 "a 32-bit runner"
+run PORCH_DOMAIN=$'x.com\n::warning::injected'; lacks "$t/log" "::warning::injected" "a refused domain is not repeated"
+
+echo "passed $passed, failed $failures"
+(( failures == 0 ))

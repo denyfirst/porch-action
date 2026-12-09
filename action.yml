@@ -1,0 +1,52 @@
+name: Porch check
+description: Check your own domain with Porch, from a signed release. TLS, web, mail and DNS. Nothing is sent to denyfirst.
+author: denyfirst
+branding:
+  icon: shield
+  color: blue
+
+inputs:
+  domain:
+    description: The name to check, such as example.com. It has to publish Porch's TXT record for the secret below (README, Setting up).
+    required: true
+  secret:
+    description: The verification secret, from a repository secret. Never write it into the workflow.
+    required: true
+  checks:
+    description: Which checks to run, separated by commas, among tls, web, mail and dns.
+    required: false
+    default: tls,web,mail,dns
+  fail-on:
+    description: weak or insecure. The job fails at that verdict or worse, and always when a check could not be completed or graded nothing.
+    required: false
+    default: insecure
+  porch-version:
+    description: The Porch release to run. Its checksums are verified against the release key this action carries before anything runs.
+    required: false
+    default: v0.44.0
+  details:
+    description: true prints Porch's full reports in the log. Off by default, because the logs of a public repository are public.
+    required: false
+    default: 'false'
+
+outputs:
+  verdict:
+    description: The worst verdict found, one of strong, weak, ungraded, unmeasured or insecure.
+    value: ${{ steps.porch.outputs.verdict }}
+
+runs:
+  using: composite
+  steps:
+    # Every input reaches the script through the environment and is checked
+    # there. None is written into the script itself, where a value holding a
+    # quote or a $( would become part of the command.
+    - id: porch
+      shell: bash
+      env:
+        PORCH_DOMAIN: ${{ inputs.domain }}
+        PORCH_SECRET: ${{ inputs.secret }}
+        PORCH_CHECKS: ${{ inputs.checks }}
+        PORCH_FAIL_ON: ${{ inputs.fail-on }}
+        PORCH_VERSION: ${{ inputs.porch-version }}
+        PORCH_DETAILS: ${{ inputs.details }}
+      run: bash "$GITHUB_ACTION_PATH/porch.sh"
