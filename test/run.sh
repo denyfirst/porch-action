@@ -34,6 +34,9 @@ readonly PORCH_SIGNER=test@example.invalid
 readonly PORCH_PROTO='=file'
 readonly PORCH_ASK_AGAIN_AFTER=0
 EOF
+# The namespace rule is the action's own, not the test's.
+grep -E '^readonly PORCH_(NAMESPACE|FIRST_NAMESPACED)=' "$root/config.sh" >> "$t/action/config.sh"
+ns=porch-release@denyfirst.dev
 echo "test@example.invalid $(cut -d' ' -f1,2 "$t/key.pub")" > "$t/action/allowed_signers"
 
 bin=porch-scan_v9.9.9_linux_amd64
@@ -55,7 +58,7 @@ exit "${!code_var:-0}"
 EOF
 sign() { # dir key
     (cd "$1" && sha256sum "$bin" > SHA256SUMS && rm -f SHA256SUMS.sig &&
-        ssh-keygen -q -Y sign -f "$2" -n file SHA256SUMS && true)
+        ssh-keygen -q -Y sign -f "$2" -n "$ns" SHA256SUMS && true)
 }
 sign "$t/releases/v9.9.9" "$t/key"
 
@@ -154,7 +157,7 @@ done
 
 cp "$t/releases/v9.9.9/SHA256SUMS.sig" "$t/good.sig"
 
-(cd "$t/releases/v9.9.9" && rm SHA256SUMS.sig && ssh-keygen -q -Y sign -f "$t/other" -n file SHA256SUMS)
+(cd "$t/releases/v9.9.9" && rm SHA256SUMS.sig && ssh-keygen -q -Y sign -f "$t/other" -n "$ns" SHA256SUMS)
 run; code_is $? 1 "a signature by another key"
 [[ ! -e $t/ran ]] && ok || bad "a release signed by another key was run"
 has "$t/log" "not signed by test@example.invalid" "another key"
@@ -165,6 +168,33 @@ run; code_is $? 1 "a signature for another namespace"
 [[ ! -e $t/ran ]] && ok || bad "a signature for another namespace was accepted"
 cp "$t/good.sig" "$t/releases/v9.9.9/SHA256SUMS.sig"
 
+# Each release verifies only in the namespace its version is signed in:
+# "file" before v0.46.0, Porch's own from it on. A list signed in "file",
+# which every denyfirst product used, cannot pass for v0.46.0 or later.
+(cd "$t/releases/v9.9.9" && rm SHA256SUMS.sig && ssh-keygen -q -Y sign -f "$t/key" -n file SHA256SUMS)
+run; code_is $? 1 "a later release signed in file"
+[[ ! -e $t/ran ]] && ok || bad "a later release signed in file was run"
+has "$t/log" "in porch-release@denyfirst.dev; nothing was run" "a later release signed in file"
+cp "$t/good.sig" "$t/releases/v9.9.9/SHA256SUMS.sig"
+
+release() { # version namespace
+    local v=$1 n=porch-scan_$1_linux_amd64
+    rm -rf "${t:?}/releases/$v" && mkdir -p "$t/releases/$v"
+    cp "$t/releases/v9.9.9/$bin" "$t/releases/$v/$n"
+    (cd "$t/releases/$v" && sha256sum "$n" > SHA256SUMS && ssh-keygen -q -Y sign -f "$t/key" -n "$2" SHA256SUMS)
+}
+for c in "v0.45.0 file 0" "v0.45.12 file 0" "v0.44.1 file 0" "v0.46.0 $ns 0" "v0.46.1 $ns 0" "v1.0.0 $ns 0" \
+    "v0.45.0 $ns 1" "v0.45.12 $ns 1" "v0.46.0 file 1" "v0.47.0 file 1" "v1.0.0 file 1"; do
+    read -r v n want <<< "$c"
+    release "$v" "$n"
+    run PORCH_VERSION="$v" FAKE_SAYS="$v"; code_is $? "$want" "$v signed in $n"
+    if [[ $want == 0 ]]; then
+        [[ -e $t/ran ]] && ok || bad "$v signed in $n did not run"
+    else
+        [[ ! -e $t/ran ]] && ok || bad "$v signed in $n was run"
+    fi
+done
+
 cp "$t/releases/v9.9.9/$bin" "$t/bin.orig"
 echo "# changed" >> "$t/releases/v9.9.9/$bin"
 run; code_is $? 1 "a binary changed after signing"
@@ -173,13 +203,13 @@ cp "$t/bin.orig" "$t/releases/v9.9.9/$bin"
 
 cp "$t/releases/v9.9.9/SHA256SUMS" "$t/sums.orig"
 (cd "$t/releases/v9.9.9" && echo "0000  other-file" > SHA256SUMS && rm SHA256SUMS.sig &&
-    ssh-keygen -q -Y sign -f "$t/key" -n file SHA256SUMS)
+    ssh-keygen -q -Y sign -f "$t/key" -n "$ns" SHA256SUMS)
 run; code_is $? 1 "a list that does not name the binary"
 [[ ! -e $t/ran ]] && ok || bad "a binary the signed list does not name was run"
 cp "$t/sums.orig" "$t/releases/v9.9.9/SHA256SUMS"; cp "$t/good.sig" "$t/releases/v9.9.9/SHA256SUMS.sig"
 
 (cd "$t/releases/v9.9.9" && sha256sum "$bin" "$bin" > SHA256SUMS && rm SHA256SUMS.sig &&
-    ssh-keygen -q -Y sign -f "$t/key" -n file SHA256SUMS)
+    ssh-keygen -q -Y sign -f "$t/key" -n "$ns" SHA256SUMS)
 run; code_is $? 1 "a list that names the binary twice"
 cp "$t/sums.orig" "$t/releases/v9.9.9/SHA256SUMS"; cp "$t/good.sig" "$t/releases/v9.9.9/SHA256SUMS.sig"
 
@@ -218,7 +248,7 @@ done
 mkdir -p "$t/releases/v9.9.9-rc1"
 cp "$t/releases/v9.9.9/$bin" "$t/releases/v9.9.9-rc1/porch-scan_v9.9.9-rc1_linux_amd64"
 (cd "$t/releases/v9.9.9-rc1" && sha256sum porch-scan_v9.9.9-rc1_linux_amd64 > SHA256SUMS &&
-    ssh-keygen -q -Y sign -f "$t/key" -n file SHA256SUMS)
+    ssh-keygen -q -Y sign -f "$t/key" -n "$ns" SHA256SUMS)
 run PORCH_VERSION=v9.9.9-rc1 FAKE_SAYS=v9.9.9-rc1; code_is $? 1 "a signed release outside the version shape"
 [[ ! -e $t/ran ]] && ok || bad "a release outside the version shape was run"
 run PORCH_DETAILS=yes; code_is $? 1 "details yes"

@@ -99,11 +99,36 @@ fetch "$name"
 fetch SHA256SUMS
 fetch SHA256SUMS.sig
 
+# before A B: whether release A comes before release B. Both have the shape
+# checked above, so each part is a number.
+before() {
+    local -a a b
+    IFS=. read -r -a a <<< "${1#v}"
+    IFS=. read -r -a b <<< "${2#v}"
+    local i
+    for i in 0 1 2; do
+        if (( 10#${a[i]} != 10#${b[i]} )); then
+            (( 10#${a[i]} < 10#${b[i]} ))
+            return
+        fi
+    done
+    return 1
+}
+
+# The namespace this version is signed in, by its version alone: a release
+# from PORCH_FIRST_NAMESPACED on verifies only in Porch's own namespace, so a
+# list signed in "file", which every denyfirst product used, cannot pass for
+# one. An earlier release verifies only in "file", as it was signed.
+namespace=$PORCH_NAMESPACE
+if before "$version" "$PORCH_FIRST_NAMESPACED"; then
+    namespace=file
+fi
+
 # The key is this action's, not the release's: a key shipped beside the
 # files it vouches for establishes nothing.
-ssh-keygen -Y verify -f "$here/allowed_signers" -I "$PORCH_SIGNER" -n file \
+ssh-keygen -Y verify -f "$here/allowed_signers" -I "$PORCH_SIGNER" -n "$namespace" \
     -s "$work/SHA256SUMS.sig" < "$work/SHA256SUMS" > /dev/null 2>&1 ||
-    stop "the checksums of porch $version are not signed by $PORCH_SIGNER; nothing was run"
+    stop "the checksums of porch $version are not signed by $PORCH_SIGNER in $namespace; nothing was run"
 
 # Exactly once: sha256sum --check --ignore-missing passes a file the list
 # does not name at all, so the line is found and compared here instead.
