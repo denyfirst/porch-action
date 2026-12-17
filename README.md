@@ -100,7 +100,9 @@ check off that way. A weak or insecure verdict is never asked again.
 2. `SHA256SUMS` has to be signed by `releases@denyfirst.dev`, with the key in
    [`allowed_signers`](allowed_signers). The key comes from this action, never
    from the release: a key shipped beside the files it vouches for proves
-   nothing.
+   nothing. The signature has to be in the namespace that release is signed
+   in, chosen by its version: `porch-release@denyfirst.dev` from Porch v0.46.0
+   on, and `file`, which every denyfirst product used, before it.
 3. `SHA256SUMS` has to name the binary exactly once, and the binary has to
    match it.
 4. The binary has to say it is the release that was asked for.
