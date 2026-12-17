@@ -121,7 +121,7 @@ before() {
 # one. An earlier release verifies only in "file", as it was signed.
 namespace=$PORCH_NAMESPACE
 if before "$version" "$PORCH_FIRST_NAMESPACED"; then
-    namespace=file
+    namespace="file"
 fi
 
 # The key is this action's, not the release's: a key shipped beside the

@@ -1,3 +1,5 @@
+# shellcheck shell=bash
+#
 # What this action trusts, kept beside it rather than in a workflow.
 #
 # A workflow can choose the domain, the checks, the threshold and the release.
