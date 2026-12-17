@@ -23,7 +23,7 @@ inputs:
   porch-version:
     description: The Porch release to run. Its checksums are verified against the release key this action carries before anything runs.
     required: false
-    default: v0.44.0
+    default: v0.46.0
   details:
     description: true prints Porch's full reports in the log. Off by default, because the logs of a public repository are public.
     required: false
