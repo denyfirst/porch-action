@@ -153,12 +153,21 @@ runners have all of them.
 
 ```sh
 bash test/run.sh
+bash test/action.sh
 ```
 
-It builds a fake release signed with a throwaway key and runs the action
-against it: every verdict and threshold, every way a release can fail its
-checks, inputs that must be refused, and that the secret never reaches the
-log, the summary or the output. It needs `ssh-keygen` and no network.
+The first builds a fake release signed with a throwaway key and runs the
+action against it: every verdict and threshold, every way a release can fail
+its checks, inputs that must be refused, and that the secret never reaches the
+log, the summary or the output. It needs `ssh-keygen` and no network. The
+second reads `action.yml`: every input reaches `porch.sh` through the step's
+environment, once, and no expression is written anywhere a value could become
+part of a command.
+
+[CI](.github/workflows/ci.yml) runs both on every pull request and every push
+to `main`, with ShellCheck over the scripts, and checks that every commit in a
+pull request is signed by a key in [`.github/commit-signers`](.github/commit-signers).
+It uses no third-party actions.
 
 ## License
 

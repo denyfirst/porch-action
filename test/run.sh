@@ -10,6 +10,8 @@
 #
 # Run: bash test/run.sh
 
+# ok and bad always succeed, so "A && ok || bad" never runs bad after ok.
+# shellcheck disable=SC2015
 set -uo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -233,6 +235,7 @@ for d in "example.com; touch /tmp/x" "https://example.com" "example.com:443" "ex
 done
 run PORCH_DOMAIN="Example.COM"; code_is $? 0 "a domain in capitals is lowered"
 
+# shellcheck disable=SC2016 # a literal $(id) is the input under test
 for c in "tls,names" "" "," "tls;dns" '$(id)'; do
     run PORCH_CHECKS="$c"; code_is $? 1 "checks [$c]"
 done
