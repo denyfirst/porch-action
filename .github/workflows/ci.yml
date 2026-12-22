@@ -24,7 +24,7 @@ concurrency:
 jobs:
   refuses:
     name: The action refuses what it should
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -46,7 +46,7 @@ jobs:
 
   inputs:
     name: Inputs reach porch.sh only through its environment
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -61,9 +61,14 @@ jobs:
       - name: Run test/action.sh
         run: bash test/action.sh
 
+      # And this file, read the same way: which keys a pull request is held
+      # to, which machine each job runs on, and what each may do.
+      - name: Run test/workflow.sh
+        run: bash test/workflow.sh
+
   shellcheck:
     name: ShellCheck finds nothing
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -95,44 +100,65 @@ jobs:
           git ls-files -z '*.sh' | xargs -0 shellcheck
 
   # A commit that reaches main unsigned is a commit nobody can attribute.
-  # This checks the commits in a pull request against the keys this
-  # repository publishes. What a merge does afterwards is held by the
-  # repository's rules, which require signed commits on main.
+  # This checks the commits in a pull request against the keys main
+  # publishes. What a merge does afterwards is held by the repository's
+  # rules, which require signed commits on main.
   commit-signatures:
     name: Every commit in this pull request is signed by a known key
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
     steps:
-      - name: Check out enough history to see the branch
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      - name: Fetch the pull request's history without checking it out
         run: |
           set -eu
+
+          # GITHUB_SHA is the merge commit GitHub makes for this pull request:
+          # main as it is now, and the pull request's head. Both sides are
+          # read from it rather than from names or identifiers in the event.
+          #
+          # Full history, blobs on demand. A shallow fetch cannot express
+          # base..head, and a full clone downloads every file this repository
+          # has ever held to read a handful of signatures.
           git init -q
           git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          git fetch -q --no-tags --filter=blob:none origin \
-            "+${BASE_SHA}:refs/base" "+${HEAD_SHA}:refs/head"
-          git checkout -q refs/head
+          git fetch -q --no-tags --filter=blob:none origin "${GITHUB_SHA}"
+          git update-ref refs/merge FETCH_HEAD
 
-      - name: Verify each one against .github/commit-signers
+          read -r -a parents <<< "$(git rev-list --parents -n 1 refs/merge)"
+          if [ "${#parents[@]}" -ne 3 ]; then
+            echo "The pull request's merge commit does not have exactly two parents."
+            exit 1
+          fi
+          git update-ref refs/base "${parents[1]}"
+          git update-ref refs/head "${parents[2]}"
+
+      - name: Verify each one against main's .github/commit-signers
         run: |
           set -eu
-          if [ ! -f .github/commit-signers ]; then
-            echo ".github/commit-signers is missing, so nothing can be verified."
+
+          # The list main holds, never the pull request's own copy. Until
+          # 2026-12-22 the pull request was checked out and its copy read, so
+          # one that added a key to the list and signed with that key passed
+          # a check named for refusing it. Nothing of the pull request is
+          # checked out in this job at all.
+          signers="${RUNNER_TEMP}/commit-signers"
+          if ! git show refs/base:.github/commit-signers > "${signers}" || [ ! -s "${signers}" ]; then
+            echo "main has no .github/commit-signers, so nothing can be verified."
             echo "A check that cannot run must not pass quietly."
             exit 1
           fi
+
           git config gpg.format ssh
-          git config gpg.ssh.allowedSignersFile "${PWD}/.github/commit-signers"
+          git config gpg.ssh.allowedSignersFile "${signers}"
+
           bad=0
           checked=0
           for commit in $(git rev-list refs/base..refs/head); do
             checked=$((checked + 1))
-            if git verify-commit "${commit}" 2> /dev/null; then
+            if git verify-commit "${commit}" 2>/dev/null; then
               continue
             fi
             printf 'unsigned or signed by an unknown key: %s %s\n' \
@@ -140,15 +166,24 @@ jobs:
               "$(git log -1 --format=%s "${commit}")"
             bad=$((bad + 1))
           done
+
           if [ "${checked}" -eq 0 ]; then
-            echo "The pull request holds no commits to check."
+            echo "The pull request has no commit to check, so this proves nothing."
             exit 1
           fi
+
           if [ "${bad}" -ne 0 ]; then
             echo
-            echo "${bad} of ${checked} commits cannot be attributed to a key this"
-            echo "repository publishes. Sign them, or if the key is new, add it to"
-            echo ".github/commit-signers in this branch."
+            echo "${bad} of ${checked} commits cannot be attributed to a key main"
+            echo "publishes. Sign them:"
+            echo
+            echo "  git rebase --exec \"git commit --amend --no-edit -S\" $(git merge-base refs/base refs/head)"
+            echo "  git push --force-with-lease"
+            echo
+            echo "A new key is added to .github/commit-signers by a pull request of its"
+            echo "own, signed with a key main already has. One that adds a key and signs"
+            echo "with it is what this refuses."
             exit 1
           fi
+
           echo "${checked} commits, every one signed by a published key."
