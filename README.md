@@ -78,7 +78,7 @@ else; to stop them, delete the record.
 | `secret` | | The verification secret, from a repository secret. Never write it into the workflow. |
 | `checks` | `tls,web,mail,dns` | Which checks to run, separated by commas. |
 | `fail-on` | `insecure` | `weak` or `insecure`. The job fails at that verdict or worse. |
-| `porch-version` | the release this commit was tested with | A Porch release, such as `v0.46.0`. |
+| `porch-version` | the release this commit was tested with | A Porch release, such as `v0.50.1`. |
 | `details` | `false` | `true` prints Porch's full reports in the log. |
 
 A check that could not be completed, or finished without grading anything,
