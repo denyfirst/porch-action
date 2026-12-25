@@ -58,7 +58,7 @@ case $fail_on in
 esac
 
 version=${PORCH_VERSION:-}
-[[ $version =~ ^v[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || stop "porch-version is a release such as v0.46.0"
+[[ $version =~ ^v[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || stop "porch-version is a release such as v0.50.1"
 
 details=${PORCH_DETAILS:-}
 case $details in
