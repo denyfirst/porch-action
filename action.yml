@@ -23,9 +23,13 @@ inputs:
   porch-version:
     description: The Porch release to run. Its checksums are verified against the release key this action carries before anything runs.
     required: false
-    default: v0.50.1
+    default: v0.51.0
   details:
     description: true prints Porch's full reports in the log. Off by default, because the logs of a public repository are public.
+    required: false
+    default: 'false'
+  sarif:
+    description: true also writes the findings as SARIF files, for a step after this one to upload to the repository's Security tab (README, Findings in the Security tab).
     required: false
     default: 'false'
 
@@ -33,6 +37,9 @@ outputs:
   verdict:
     description: The worst verdict found, one of strong, weak, ungraded, unmeasured or insecure.
     value: ${{ steps.porch.outputs.verdict }}
+  sarif:
+    description: With sarif true, the directory the SARIF files are in, one for each check that was graded. Empty where none was.
+    value: ${{ steps.porch.outputs.sarif }}
 
 runs:
   using: composite
@@ -49,4 +56,5 @@ runs:
         PORCH_FAIL_ON: ${{ inputs.fail-on }}
         PORCH_VERSION: ${{ inputs.porch-version }}
         PORCH_DETAILS: ${{ inputs.details }}
+        PORCH_SARIF: ${{ inputs.sarif }}
       run: bash "$GITHUB_ACTION_PATH/porch.sh"
