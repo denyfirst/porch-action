@@ -53,6 +53,14 @@ echo "$n" > "$RAN_MARK.$check.n"
 echo "DETAIL-LINE for $check"
 echo "::warning::from the scanned server"
 echo "ERR-LINE for $check" >&2
+if [[ ${5:-} == -sarif ]]; then
+    echo "$6" > "$RAN_MARK.$check.sarif"
+    # As porch-scan does: no file for a check that graded nothing.
+    code_now=FAKE_$check
+    (( n > 1 )) && [[ -n $(eval "echo \${FAKE_${check}_AGAIN:-}") ]] && code_now=FAKE_${check}_AGAIN
+    (( ${!code_now:-0} < 3 )) && echo "{\"check\":\"$check\"}" > "$6"
+fi
+echo "$*" > "$RAN_MARK.$check.args"
 code_var=FAKE_$check
 again_var=FAKE_${check}_AGAIN
 if (( n > 1 )) && [[ -n ${!again_var:-} ]]; then exit "${!again_var}"; fi
@@ -73,7 +81,7 @@ run() {
         GITHUB_ACTION_PATH="$t/action" RUNNER_OS=Linux RUNNER_ARCH=X64 RUNNER_TEMP="$t" \
         GITHUB_STEP_SUMMARY="$t/summary" GITHUB_OUTPUT="$t/output" RAN_MARK="$t/ran" \
         PORCH_DOMAIN=example.com PORCH_SECRET="$secret" PORCH_CHECKS=tls,web,mail,dns \
-        PORCH_FAIL_ON=insecure PORCH_VERSION=v9.9.9 PORCH_DETAILS=false \
+        PORCH_FAIL_ON=insecure PORCH_VERSION=v9.9.9 PORCH_DETAILS=false PORCH_SARIF=false \
         "$@" bash "$t/action/porch.sh" > "$t/log" 2>&1
 }
 code_is() { [[ $1 == "$2" ]] && ok || bad "$3: exit $1, want $2"; }
@@ -154,6 +162,38 @@ for f in "$t/log" "$t/summary" "$t/output"; do
 done
 [[ -z $(find "$t" -maxdepth 1 -name 'porch.*' -print -quit) ]] && ok ||
     bad "the working directory, with the secret in it, was left behind"
+
+# ── The findings as files ────────────────────────────────────────────────
+
+run; has "$t/output" "sarif=" "no files unless they are asked for"
+[[ $(grep '^sarif=' "$t/output") == "sarif=" ]] && ok || bad "an output names files nobody asked for"
+grep -q -- '-sarif' "$t/ran.tls.args" && bad "porch-scan was asked for a file nobody asked for" || ok
+[[ -z $(find "$t" -maxdepth 1 -name 'porch-sarif.*' -print -quit) ]] && ok || bad "a directory was made for no files"
+
+run PORCH_SARIF=true FAKE_web=2 FAKE_mail=1; code_is $? 1 "findings written, and the job still fails"
+dir=$(sed -n 's/^sarif=//p' "$t/output")
+[[ -d $dir && $dir == "$t"/porch-sarif.* ]] && ok || bad "the output names no directory under the job's own: [$dir]"
+[[ $(cd "$dir" 2> /dev/null && echo *) == "dns.sarif mail.sarif tls.sarif web.sarif" ]] && ok || bad "the files are $(ls "$dir")"
+[[ $(stat -c %a "$dir") == 700 && $(stat -c %a "$dir/web.sarif") == 600 ]] && ok || bad "the findings are readable by others"
+[[ $(cat "$t/ran.web.args") == "-check web -verification-secret-file "*"/secret -sarif $dir/web.sarif example.com" ]] && ok ||
+    bad "porch-scan was run as $(cat "$t/ran.web.args")"
+[[ -z $(find "$t" -maxdepth 1 -name 'porch.*' -print -quit) ]] && ok || bad "the directory with the secret was left behind"
+rm -rf "$t"/porch-sarif.*
+
+# GitHub closes what a new list leaves out, so a check that graded nothing
+# leaves none, and the others are still there.
+run PORCH_SARIF=true FAKE_dns=4 FAKE_mail=3; code_is $? 1 "two checks that graded nothing"
+dir=$(sed -n 's/^sarif=//p' "$t/output")
+[[ $(cd "$dir" 2> /dev/null && echo *) == "tls.sarif web.sarif" ]] && ok || bad "the files are $(ls "$dir")"
+rm -rf "$t"/porch-sarif.*
+
+run PORCH_SARIF=true FAKE_dns=4 FAKE_dns_AGAIN=1; code_is $? 0 "graded the second time it was asked"
+[[ -s $(sed -n 's/^sarif=//p' "$t/output")/dns.sarif ]] && ok || bad "the second answer's findings are not there"
+rm -rf "$t"/porch-sarif.*
+
+run PORCH_SARIF=true PORCH_CHECKS=dns FAKE_dns=4; code_is $? 1 "nothing graded at all"
+[[ $(grep '^sarif=' "$t/output") == "sarif=" ]] && ok || bad "the output names a directory with nothing in it"
+[[ -z $(find "$t" -maxdepth 1 -name 'porch-sarif.*' -print -quit) ]] && ok || bad "an empty directory was left behind"
 
 # ── Nothing runs that was not verified ───────────────────────────────────
 
@@ -255,6 +295,20 @@ cp "$t/releases/v9.9.9/$bin" "$t/releases/v9.9.9-rc1/porch-scan_v9.9.9-rc1_linux
 run PORCH_VERSION=v9.9.9-rc1 FAKE_SAYS=v9.9.9-rc1; code_is $? 1 "a signed release outside the version shape"
 [[ ! -e $t/ran ]] && ok || bad "a release outside the version shape was run"
 run PORCH_DETAILS=yes; code_is $? 1 "details yes"
+for v in yes "" TRUE; do
+    run PORCH_SARIF="$v"; code_is $? 1 "sarif [$v]"
+    [[ ! -e $t/ran ]] && ok || bad "sarif [$v] reached the scan"
+done
+# A release that cannot write them is refused before it is downloaded.
+for v in v0.50.1 v0.9.0; do
+    release "$v" "$ns"
+    run PORCH_VERSION="$v" PORCH_SARIF=true FAKE_SAYS="$v"; code_is $? 1 "sarif from $v"
+    has "$t/log" "sarif needs Porch v0.51.0 or later" "sarif from $v"
+    [[ ! -e $t/ran ]] && ok || bad "$v was run for files it cannot write"
+done
+release v0.51.0 "$ns"
+run PORCH_VERSION=v0.51.0 PORCH_SARIF=true FAKE_SAYS=v0.51.0; code_is $? 0 "sarif from v0.51.0"
+rm -rf "$t"/porch-sarif.*
 for s in "" "short" "not base64 at all, but long enough to pass a length test" $'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n::warning::x'; do
     run PORCH_SECRET="$s"; code_is $? 1 "secret [${s:0:12}]"
     lacks "$t/log" "::warning::x" "a refused secret wrote a command"
