@@ -9,8 +9,8 @@
 # environment variable and porch.sh reads it from there and checks it. This
 # holds action.yml to that:
 #
-#   - every ${{ }} in the file is an input in the step's env, or the one
-#     output, and nothing else;
+#   - every ${{ }} in the file is an input in the step's env, or one of the
+#     two outputs, and nothing else;
 #   - every input is passed, exactly once;
 #   - the step runs porch.sh, from this action's own directory, and nothing
 #     else.
@@ -28,7 +28,7 @@ bad() { failures=$((failures + 1)); echo "FAIL: $1"; }
 
 # The lines an expression may stand on, whole.
 env_line='^        PORCH_[A-Z_]+: \$\{\{ inputs\.[a-z-]+ \}\}$'
-output_line='^    value: \$\{\{ steps\.porch\.outputs\.verdict \}\}$'
+output_line='^    value: \$\{\{ steps\.porch\.outputs\.(verdict|sarif) \}\}$'
 # shellcheck disable=SC2016 # ${{ is GitHub's, found as written
 while IFS= read -r line; do
     [[ $line =~ $env_line || $line =~ $output_line ]] ||

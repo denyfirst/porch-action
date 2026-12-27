@@ -78,8 +78,9 @@ else; to stop them, delete the record.
 | `secret` | | The verification secret, from a repository secret. Never write it into the workflow. |
 | `checks` | `tls,web,mail,dns` | Which checks to run, separated by commas. |
 | `fail-on` | `insecure` | `weak` or `insecure`. The job fails at that verdict or worse. |
-| `porch-version` | the release this commit was tested with | A Porch release, such as `v0.50.1`. |
+| `porch-version` | the release this commit was tested with | A Porch release, such as `v0.51.0`. |
 | `details` | `false` | `true` prints Porch's full reports in the log. |
+| `sarif` | `false` | `true` also writes the findings as files for the [Security tab](#findings-in-the-security-tab). From Porch v0.51.0 on. |
 
 A check that could not be completed, or finished without grading anything,
 is asked once more 30 seconds later, and the second answer stands: networks
@@ -88,10 +89,50 @@ learn to ignore. If the second answer is the same, the job fails, whatever
 `fail-on` says: a server that stops answering must not be able to turn the
 check off that way. A weak or insecure verdict is never asked again.
 
-## Output
+## Outputs
 
 `verdict` is the worst verdict found: `strong`, `weak`, `ungraded`,
 `unmeasured` or `insecure`. The job summary has one line per check.
+
+`sarif` is the directory the findings are in with `sarif: true`, and empty
+where nothing was graded.
+
+## Findings in the Security tab
+
+With `sarif: true` the action writes each check's findings in SARIF 2.1.0, and
+a second step hands them to GitHub. Each finding is an alert with its fix and
+the documents it follows, and GitHub closes it once a later run no longer finds
+it. Only people who can write to the repository see the alerts, where a log of
+a public repository is read by anybody.
+
+```yaml
+jobs:
+  porch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      security-events: write
+    steps:
+      - id: porch
+        uses: denyfirst/porch-action@<full commit SHA>
+        with:
+          domain: example.com
+          secret: ${{ secrets.PORCH_VERIFICATION_SECRET }}
+          sarif: true
+      - if: always() && steps.porch.outputs.sarif != ''
+        uses: github/codeql-action/upload-sarif@<full commit SHA>
+        with:
+          sarif_file: ${{ steps.porch.outputs.sarif }}
+```
+
+- `always()` is there because a finding fails the first step, and that is when
+  there is something to upload.
+- A check that did not finish or graded nothing writes no file, so its alerts
+  stay open: a server that stops answering cannot close its own.
+- The second step is GitHub's, not ours. A private repository needs GitHub Code
+  Security for it, and `contents: read` and `actions: read` among the
+  permissions.
+- The files stay in the job's own temporary directory and go with it.
 
 ## What is checked before Porch runs
 
@@ -158,8 +199,8 @@ bash test/action.sh
 
 The first builds a fake release signed with a throwaway key and runs the
 action against it: every verdict and threshold, every way a release can fail
-its checks, inputs that must be refused, and that the secret never reaches the
-log, the summary or the output. It needs `ssh-keygen` and no network. The
+its checks, which findings are written as files, inputs that must be refused, and
+that the secret never reaches the log, the summary or the output. It needs `ssh-keygen` and no network. The
 second reads `action.yml`: every input reaches `porch.sh` through the step's
 environment, once, and no expression is written anywhere a value could become
 part of a command.

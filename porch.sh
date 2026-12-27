@@ -28,6 +28,22 @@ stop() {
     exit 1
 }
 
+# before A B: whether release A comes before release B. Both have the shape
+# checked above, so each part is a number.
+before() {
+    local -a a b
+    IFS=. read -r -a a <<< "${1#v}"
+    IFS=. read -r -a b <<< "${2#v}"
+    local i
+    for i in 0 1 2; do
+        if (( 10#${a[i]} != 10#${b[i]} )); then
+            (( 10#${a[i]} < 10#${b[i]} ))
+            return
+        fi
+    done
+    return 1
+}
+
 # ── Inputs ───────────────────────────────────────────────────────────────
 #
 # None is echoed when it is refused: a value that carried "::" or a line
@@ -58,12 +74,26 @@ case $fail_on in
 esac
 
 version=${PORCH_VERSION:-}
-[[ $version =~ ^v[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || stop "porch-version is a release such as v0.50.1"
+[[ $version =~ ^v[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || stop "porch-version is a release such as v0.51.0"
 
 details=${PORCH_DETAILS:-}
 case $details in
     true | false) ;;
     *) stop "details is true or false" ;;
+esac
+
+# The findings as files, for GitHub's Security tab. A release from before
+# porch-scan could write them is refused here, where the workflow's author
+# reads why, and not after a download by a flag the release does not know.
+sarif=${PORCH_SARIF:-}
+case $sarif in
+    true)
+        if before "$version" v0.51.0; then
+            stop "sarif needs Porch v0.51.0 or later"
+        fi
+        ;;
+    false) ;;
+    *) stop "sarif is true or false" ;;
 esac
 
 secret=${PORCH_SECRET:-}
@@ -87,6 +117,12 @@ umask 077
 work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/porch.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 
+# Apart from the directory above, which goes when this step ends: the step
+# that uploads the findings comes after it. Readable by the job's user alone,
+# and gone with the job's temporary directory.
+findings=""
+[[ $sarif == false ]] || findings=$(mktemp -d "${RUNNER_TEMP:-/tmp}/porch-sarif.XXXXXXXX")
+
 name=porch-scan_${version}_linux_${arch}
 fetch() {
     curl --fail --silent --show-error --location --tlsv1.2 \
@@ -98,22 +134,6 @@ fetch() {
 fetch "$name"
 fetch SHA256SUMS
 fetch SHA256SUMS.sig
-
-# before A B: whether release A comes before release B. Both have the shape
-# checked above, so each part is a number.
-before() {
-    local -a a b
-    IFS=. read -r -a a <<< "${1#v}"
-    IFS=. read -r -a b <<< "${2#v}"
-    local i
-    for i in 0 1 2; do
-        if (( 10#${a[i]} != 10#${b[i]} )); then
-            (( 10#${a[i]} < 10#${b[i]} ))
-            return
-        fi
-    done
-    return 1
-}
 
 # The namespace this version is signed in, by its version alone: a release
 # from PORCH_FIRST_NAMESPACED on verifies only in Porch's own namespace, so a
@@ -176,8 +196,10 @@ verdict_for() {
 }
 
 scan() {
+    local -a also=()
+    [[ -z $findings ]] || also=(-sarif "$findings/$1.sarif")
     set +e
-    "$bin" -check "$1" -verification-secret-file "$work/secret" "$domain" \
+    "$bin" -check "$1" -verification-secret-file "$work/secret" "${also[@]}" "$domain" \
         > "$work/$1.out" 2> "$work/$1.err"
     code=$?
     set -e
@@ -222,6 +244,14 @@ for c in "${checks[@]}"; do
     [[ -s $work/$c.err ]] && show "$work/$c.err"
 done
 
+# One file for each check that was graded. Porch writes none for a check that
+# did not finish or graded nothing, since GitHub closes every alert a new list
+# leaves out, and a server that stopped answering would have closed its own.
+if [[ -n $findings ]] && ! compgen -G "$findings/*.sarif" > /dev/null; then
+    rmdir "$findings"
+    findings=""
+fi
+
 {
     echo "### Porch: $domain"
     echo
@@ -232,6 +262,9 @@ done
     echo "porch-scan $version, its checksums signed by $PORCH_SIGNER and checked before it ran. Nothing was sent to denyfirst."
     [[ $details == true ]] || echo "The reports are not in this log (details: false). Run the same check with porch-scan to read them."
 } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-echo "verdict=$worst" >> "${GITHUB_OUTPUT:-/dev/null}"
+{
+    echo "verdict=$worst"
+    echo "sarif=$findings"
+} >> "${GITHUB_OUTPUT:-/dev/null}"
 
 exit "$failed"
